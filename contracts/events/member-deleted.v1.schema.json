@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fitlife.dk/schemas/events/member-deleted.v1.schema.json",
+  "title": "MemberDeleted",
+  "description": "Publiceres af MemberService, når et medlem slettes. Forbruges af BookingService, som annullerer medlemmets aktive bookinger (BR11). RabbitMQ: exchange 'fitlife.members' (type topic, durable), routing key 'member.deleted'.",
+  "type": "object",
+  "required": ["eventId", "eventType", "eventVersion", "occurredAt", "source", "data"],
+  "additionalProperties": false,
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Unikt id for hændelsen. Forbrugeren bruger det til at ignorere dubletter (idempotens), fordi RabbitMQ kan levere samme besked mere end én gang."
+    },
+    "eventType": {
+      "const": "MemberDeleted"
+    },
+    "eventVersion": {
+      "type": "string",
+      "pattern": "^1\\.\\d+\\.\\d+$",
+      "description": "Semantisk version af skemaet. Major-version 1 er dette skema. Nye valgfrie felter giver en minor-version."
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Tidspunkt for sletningen (UTC)"
+    },
+    "source": {
+      "const": "MemberService"
+    },
+    "correlationId": {
+      "type": ["string", "null"],
+      "description": "Sporings-id fra den oprindelige HTTP-request, så hændelsen kan følges i den centrale logging"
+    },
+    "data": {
+      "type": "object",
+      "required": ["memberId"],
+      "additionalProperties": false,
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{24}$",
+          "description": "Id på det slettede medlem i MemberService"
+        },
+        "deletedBy": {
+          "type": ["string", "null"],
+          "description": "Bruger-id (sub) på den admin, der slettede medlemmet"
+        }
+      }
+    }
+  }
+}

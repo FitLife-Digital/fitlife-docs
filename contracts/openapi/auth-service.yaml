@@ -1,0 +1,265 @@
+openapi: 3.1.0
+info:
+  title: FitLife Digital – AuthService
+  version: 0.1.0
+  description: |
+    Bounded context: **Identity** (generisk subdomæne).
+
+    AuthService autentificerer brugere og udsteder JWT-tokens med roller.
+    Alle andre services validerer tokenet selv (fælles signeringsnøgle hentes fra Vault)
+    og kalder ikke AuthService ved hver request.
+
+    **JWT claims (aftale mellem alle services):**
+    | Claim      | Eksempel                   | Bemærkning                                   |
+    |------------|----------------------------|----------------------------------------------|
+    | `sub`      | `6750c0f1a2b3c4d5e6f70811` | Brugerens id i AuthService                   |
+    | `email`    | `anna@example.com`         |                                              |
+    | `role`     | `Member`                   | `Member`, `Trainer` eller `Admin`            |
+    | `memberId` | `6750c0f1a2b3c4d5e6f70822` | Kun når role = Member. Id i MemberService    |
+    | `iss`      | `fitlife-auth`             | Valideres af alle services                   |
+    | `aud`      | `fitlife-api`              | Valideres af alle services                   |
+    | `exp`      | –                          | Levetid 60 minutter                          |
+
+    Forretningsregel: **BR01** – kun autentificerede medlemmer kan booke (håndhæves via tokenet).
+servers:
+  - url: http://localhost:8080/auth
+    description: Lokalt via Nginx-gateway (docker compose)
+  - url: http://localhost:5001
+    description: Direkte på servicen under udvikling
+tags:
+  - name: Auth
+  - name: Health
+paths:
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Log ind og modtag et JWT-token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: anna@example.com
+              password: Hemmelig123!
+      responses:
+        '200':
+          description: Login lykkedes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          description: Forkert e-mail eller adgangskode
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+              example:
+                type: https://fitlife.dk/errors/invalid-credentials
+                title: Forkert e-mail eller adgangskode
+                status: 401
+                code: INVALID_CREDENTIALS
+  /api/auth/users:
+    post:
+      tags: [Auth]
+      operationId: createUser
+      summary: Opret en bruger (kun Admin)
+      description: |
+        Admin opretter login til et medlem, en træner eller en anden admin.
+        For rollen `Member` skal `memberId` pege på et eksisterende medlem i MemberService.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: Brugeren er oprettet
+          headers:
+            Location:
+              schema:
+                type: string
+              description: URL til den nye bruger
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: E-mailen er allerede i brug
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+              example:
+                type: https://fitlife.dk/errors/email-taken
+                title: E-mailen er allerede i brug
+                status: 409
+                code: EMAIL_TAKEN
+  /api/auth/me:
+    get:
+      tags: [Auth]
+      operationId: getCurrentUser
+      summary: Hent den indloggede bruger (ud fra tokenet)
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Den indloggede bruger
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /health:
+    get:
+      tags: [Health]
+      operationId: health
+      summary: Health check til Nginx og overvågning
+      security: []
+      responses:
+        '200':
+          description: Servicen kører
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Servicen kører, men en afhængighed (fx MongoDB eller Vault) er nede
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    ValidationError:
+      description: Ugyldig request (manglende eller forkerte felter)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Unauthorized:
+      description: Manglende eller ugyldigt token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Forbidden:
+      description: Tokenet er gyldigt, men rollen har ikke adgang
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+  schemas:
+    Role:
+      type: string
+      enum: [Member, Trainer, Admin]
+    LoginRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+    TokenResponse:
+      type: object
+      required: [accessToken, tokenType, expiresIn]
+      properties:
+        accessToken:
+          type: string
+          description: JWT signeret med HS256
+        tokenType:
+          type: string
+          const: Bearer
+        expiresIn:
+          type: integer
+          description: Levetid i sekunder
+          example: 3600
+    CreateUserRequest:
+      type: object
+      required: [email, password, role]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+        role:
+          $ref: '#/components/schemas/Role'
+        memberId:
+          type: ['string', 'null']
+          pattern: '^[a-f0-9]{24}$'
+          description: Påkrævet når role = Member
+    User:
+      type: object
+      required: [id, email, role, createdAt]
+      description: Adgangskoden returneres aldrig. Den gemmes kun som hash (fx BCrypt).
+      properties:
+        id:
+          type: string
+          pattern: '^[a-f0-9]{24}$'
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/Role'
+        memberId:
+          type: ['string', 'null']
+          pattern: '^[a-f0-9]{24}$'
+        createdAt:
+          type: string
+          format: date-time
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [Healthy, Degraded, Unhealthy]
+    ProblemDetails:
+      type: object
+      description: Fejlformat efter RFC 9457 (standard i ASP.NET Core) udvidet med feltet `code`.
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+          description: Maskinlæsbar fejlkode, som UI og tests kan reagere på
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string

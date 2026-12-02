@@ -1,0 +1,411 @@
+openapi: 3.1.0
+info:
+  title: FitLife Digital – MemberService
+  version: 0.1.0
+  description: |
+    Bounded context: **Membership** (støttende subdomæne).
+
+    MemberService ejer medlemmer og deres medlemskab. Servicen har sin egen MongoDB-database.
+    BookingService kalder `GET /api/members/{id}/membership` for at håndhæve **BR02**
+    (aktivt medlemskab kræves for at booke).
+
+    Når et medlem slettes, publiceres hændelsen **MemberDeleted** på RabbitMQ
+    (se `events/member-deleted.v1.schema.json`). Det dækker **BR09**.
+
+    Forretningsregler: **BR02**, **BR09**.
+servers:
+  - url: http://localhost:8080/members
+    description: Lokalt via Nginx-gateway (docker compose)
+  - url: http://localhost:5002
+    description: Direkte på servicen under udvikling
+security:
+  - bearerAuth: []
+tags:
+  - name: Members
+  - name: Membership
+  - name: Health
+paths:
+  /api/members:
+    get:
+      tags: [Members]
+      operationId: listMembers
+      summary: Hent alle medlemmer (Admin)
+      responses:
+        '200':
+          description: Liste af medlemmer
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Member'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Members]
+      operationId: createMember
+      summary: Opret et medlem (Admin)
+      description: Et nyt medlem får medlemskab med status `Active`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMemberRequest'
+            example:
+              firstName: Anna
+              lastName: Jensen
+              email: anna@example.com
+              phone: '+4512345678'
+              homeCenter: Aarhus C
+      responses:
+        '201':
+          description: Medlemmet er oprettet
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Der findes allerede et medlem med denne e-mail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+              example:
+                type: https://fitlife.dk/errors/email-taken
+                title: Der findes allerede et medlem med denne e-mail
+                status: 409
+                code: EMAIL_TAKEN
+  /api/members/me:
+    get:
+      tags: [Members]
+      operationId: getMyMember
+      summary: Hent den indloggede brugers medlemsoplysninger (Member)
+      description: Bruger `memberId`-claimet i tokenet.
+      responses:
+        '200':
+          description: Medlemmet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/members/{memberId}:
+    parameters:
+      - $ref: '#/components/parameters/MemberId'
+    get:
+      tags: [Members]
+      operationId: getMember
+      summary: Hent ét medlem (Admin, eller medlemmet selv)
+      responses:
+        '200':
+          description: Medlemmet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Members]
+      operationId: updateMember
+      summary: Opdater medlemsoplysninger (Admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMemberRequest'
+      responses:
+        '200':
+          description: Det opdaterede medlem
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Members]
+      operationId: deleteMember
+      summary: Slet et medlem (Admin) – publicerer MemberDeleted
+      description: |
+        Sletter medlemmet og publicerer `MemberDeleted` på exchange `fitlife.members`
+        med routing key `member.deleted`. BookingService annullerer medlemmets aktive bookinger.
+      responses:
+        '204':
+          description: Medlemmet er slettet, og hændelsen er publiceret
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/members/{memberId}/membership:
+    parameters:
+      - $ref: '#/components/parameters/MemberId'
+    get:
+      tags: [Membership]
+      operationId: getMembership
+      summary: Hent medlemskabsstatus (bruges af BookingService til BR02)
+      description: |
+        Kaldes service-til-service af BookingService, som videresender brugerens token.
+        Tilladt for Admin og for medlemmet selv.
+      responses:
+        '200':
+          description: Medlemskabet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+              example:
+                memberId: 6750c0f1a2b3c4d5e6f70822
+                status: Active
+                startDate: '2026-01-15'
+                endDate: null
+                isActive: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Membership]
+      operationId: updateMembershipStatus
+      summary: Skift medlemskabsstatus (Admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMembershipStatusRequest'
+            example:
+              status: Cancelled
+      responses:
+        '200':
+          description: Det opdaterede medlemskab
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /health:
+    get:
+      tags: [Health]
+      operationId: health
+      summary: Health check til Nginx og overvågning
+      security: []
+      responses:
+        '200':
+          description: Servicen kører
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: En afhængighed (MongoDB eller RabbitMQ) er nede
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    MemberId:
+      name: memberId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[a-f0-9]{24}$'
+  responses:
+    ValidationError:
+      description: Ugyldig request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Unauthorized:
+      description: Manglende eller ugyldigt token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Forbidden:
+      description: Rollen har ikke adgang
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    NotFound:
+      description: Medlemmet findes ikke
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://fitlife.dk/errors/member-not-found
+            title: Medlemmet findes ikke
+            status: 404
+            code: MEMBER_NOT_FOUND
+  schemas:
+    MembershipStatus:
+      type: string
+      description: |
+        `Active` = må booke. `Paused` = midlertidigt sat på pause.
+        `Cancelled` = opsagt (FitLife har én måneds opsigelse).
+      enum: [Active, Paused, Cancelled]
+    Membership:
+      type: object
+      required: [memberId, status, startDate, isActive]
+      properties:
+        memberId:
+          type: string
+          pattern: '^[a-f0-9]{24}$'
+        status:
+          $ref: '#/components/schemas/MembershipStatus'
+        startDate:
+          type: string
+          format: date
+        endDate:
+          type: ['string', 'null']
+          format: date
+          description: Sidste dag for medlemskabet ved opsigelse
+        isActive:
+          type: boolean
+          description: Afledt felt. true når status = Active, og endDate ikke er passeret.
+    Member:
+      type: object
+      required: [id, firstName, lastName, email, membership, createdAt]
+      properties:
+        id:
+          type: string
+          pattern: '^[a-f0-9]{24}$'
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          format: email
+        phone:
+          type: ['string', 'null']
+        homeCenter:
+          type: ['string', 'null']
+          description: Medlemmets primære center, fx "Aarhus C"
+        membership:
+          $ref: '#/components/schemas/Membership'
+        createdAt:
+          type: string
+          format: date-time
+    CreateMemberRequest:
+      type: object
+      required: [firstName, lastName, email]
+      additionalProperties: false
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        email:
+          type: string
+          format: email
+        phone:
+          type: ['string', 'null']
+        homeCenter:
+          type: ['string', 'null']
+    UpdateMemberRequest:
+      type: object
+      required: [firstName, lastName, email]
+      additionalProperties: false
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        email:
+          type: string
+          format: email
+        phone:
+          type: ['string', 'null']
+        homeCenter:
+          type: ['string', 'null']
+    UpdateMembershipStatusRequest:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          $ref: '#/components/schemas/MembershipStatus'
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [Healthy, Degraded, Unhealthy]
+    ProblemDetails:
+      type: object
+      description: Fejlformat efter RFC 9457, udvidet med `code`.
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string

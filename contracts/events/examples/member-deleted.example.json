@@ -1,0 +1,12 @@
+{
+  "eventId": "3f6c2b1e-8a4d-4c2a-9b7e-1d2f3a4b5c6d",
+  "eventType": "MemberDeleted",
+  "eventVersion": "1.0.0",
+  "occurredAt": "2026-12-10T14:32:05Z",
+  "source": "MemberService",
+  "correlationId": "0HN8K2J4L5M6N",
+  "data": {
+    "memberId": "6750c0f1a2b3c4d5e6f70822",
+    "deletedBy": "6750c0f1a2b3c4d5e6f70811"
+  }
+}

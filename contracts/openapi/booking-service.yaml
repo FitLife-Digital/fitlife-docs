@@ -1,0 +1,414 @@
+openapi: 3.1.0
+info:
+  title: FitLife Digital – BookingService
+  version: 0.1.0
+  description: |
+    Bounded context: **Booking** (kernedomæne i PoC'en).
+
+    BookingService ejer reservationer og antallet af optagne pladser på hvert hold.
+    Ved en booking kalder servicen:
+    1. `MemberService GET /api/members/{memberId}/membership` → **BR02**
+    2. `ClassService GET /api/classes/{classId}` → **BR03**, **BR07** og læser `capacity`
+
+    Servicen lytter på hændelsen **MemberDeleted** og annullerer medlemmets aktive bookinger
+    med `cancellationReason = MemberDeleted`, så pladserne frigives (**BR11**).
+
+    **Overbooking (BR10) ved samtidige requests – forslag til v0.1:**
+    Hvert hold har et dokument i collection `classSeats` med `bookedCount`. En booking
+    reserverer en plads med én atomisk MongoDB-operation
+    (`findOneAndUpdate` med filter `bookedCount < capacity` og `$inc: { bookedCount: 1 }`).
+    Et unikt index på `{ memberId, classId }` for aktive bookinger forhindrer dobbeltbooking (**BR05**).
+
+    Forretningsregler: **BR01–BR07**, **BR10**, **BR11**.
+servers:
+  - url: http://localhost:8080/bookings
+    description: Lokalt via Nginx-gateway (docker compose)
+  - url: http://localhost:5004
+    description: Direkte på servicen under udvikling
+security:
+  - bearerAuth: []
+tags:
+  - name: Bookings
+  - name: Availability
+  - name: Health
+paths:
+  /api/bookings:
+    post:
+      tags: [Bookings]
+      operationId: createBooking
+      summary: Book en plads på et hold (Member)
+      description: |
+        `memberId` tages fra tokenets `memberId`-claim og sendes **ikke** i body.
+        Så kan et medlem ikke booke på vegne af andre.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBookingRequest'
+            example:
+              classId: 6750c0f1a2b3c4d5e6f70833
+      responses:
+        '201':
+          description: Bookingen er oprettet (trin 8 og 9 i bookingprocessen)
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          description: Ikke logget ind (BR01)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Medlemskabet er ikke aktivt (BR02), eller brugeren er ikke Member
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+              example:
+                type: https://fitlife.dk/errors/membership-inactive
+                title: Dit medlemskab er ikke aktivt
+                status: 403
+                code: MEMBERSHIP_INACTIVE
+        '404':
+          description: Holdet findes ikke (BR03)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+              example:
+                type: https://fitlife.dk/errors/class-not-found
+                title: Holdet findes ikke
+                status: 404
+                code: CLASS_NOT_FOUND
+        '409':
+          description: |
+            Bookingen strider mod en forretningsregel. Se `code`:
+            - `CLASS_FULL` – ingen ledige pladser (BR04, BR10)
+            - `ALREADY_BOOKED` – medlemmet har allerede booket holdet (BR05)
+            - `CLASS_STARTED` – holdet er allerede startet (BR07)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+              examples:
+                full:
+                  value:
+                    type: https://fitlife.dk/errors/class-full
+                    title: Holdet er fuldt booket
+                    status: 409
+                    code: CLASS_FULL
+                duplicate:
+                  value:
+                    type: https://fitlife.dk/errors/already-booked
+                    title: Du har allerede booket dette hold
+                    status: 409
+                    code: ALREADY_BOOKED
+                started:
+                  value:
+                    type: https://fitlife.dk/errors/class-started
+                    title: Holdet er allerede startet
+                    status: 409
+                    code: CLASS_STARTED
+        '503':
+          description: MemberService eller ClassService svarer ikke (circuit breaker er åben)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+              example:
+                type: https://fitlife.dk/errors/dependency-unavailable
+                title: Booking er midlertidigt utilgængelig
+                status: 503
+                code: DEPENDENCY_UNAVAILABLE
+    get:
+      tags: [Bookings]
+      operationId: listBookingsForClass
+      summary: Deltagerliste for et hold (Trainer, Admin)
+      parameters:
+        - name: classId
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-f0-9]{24}$'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/BookingStatus'
+      responses:
+        '200':
+          description: Bookinger på holdet
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Booking'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/bookings/me:
+    get:
+      tags: [Bookings]
+      operationId: listMyBookings
+      summary: Mine bookinger (Member)
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Standard er Active
+          schema:
+            $ref: '#/components/schemas/BookingStatus'
+      responses:
+        '200':
+          description: Den indloggede brugers bookinger
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Booking'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/bookings/{bookingId}:
+    parameters:
+      - $ref: '#/components/parameters/BookingId'
+    get:
+      tags: [Bookings]
+      operationId: getBooking
+      summary: Hent én booking (ejeren, Trainer eller Admin)
+      responses:
+        '200':
+          description: Bookingen
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/bookings/{bookingId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/BookingId'
+    post:
+      tags: [Bookings]
+      operationId: cancelBooking
+      summary: Afmeld en booking (ejeren eller Admin) – BR06, BR11
+      description: |
+        Bookingen slettes ikke. Den får status `Cancelled`, så historikken bevares,
+        og pladsen frigives (`bookedCount` tælles ned).
+      responses:
+        '200':
+          description: Bookingen er annulleret
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Det er ikke din booking
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            - `CLASS_STARTED` – holdet er startet, så bookingen kan ikke afmeldes (BR06)
+            - `ALREADY_CANCELLED` – bookingen er allerede annulleret
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /api/bookings/classes/{classId}/availability:
+    parameters:
+      - name: classId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: '^[a-f0-9]{24}$'
+    get:
+      tags: [Availability]
+      operationId: getAvailability
+      summary: Ledige pladser på et hold (alle roller)
+      description: UI kombinerer holdplanen fra ClassService med dette kald for at vise "8 ledige pladser".
+      responses:
+        '200':
+          description: Pladser på holdet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Availability'
+              example:
+                classId: 6750c0f1a2b3c4d5e6f70833
+                capacity: 20
+                bookedCount: 12
+                availableSpots: 8
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /health:
+    get:
+      tags: [Health]
+      operationId: health
+      summary: Health check til Nginx og overvågning
+      security: []
+      responses:
+        '200':
+          description: Servicen kører
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: MongoDB eller RabbitMQ er nede
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    BookingId:
+      name: bookingId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[a-f0-9]{24}$'
+  responses:
+    ValidationError:
+      description: Ugyldig request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Unauthorized:
+      description: Manglende eller ugyldigt token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Forbidden:
+      description: Rollen har ikke adgang
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    NotFound:
+      description: Bookingen eller holdet findes ikke
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+  schemas:
+    BookingStatus:
+      type: string
+      enum: [Active, Cancelled]
+    CancellationReason:
+      type: ['string', 'null']
+      enum: [MemberCancelled, AdminCancelled, MemberDeleted, null]
+    CreateBookingRequest:
+      type: object
+      required: [classId]
+      additionalProperties: false
+      properties:
+        classId:
+          type: string
+          pattern: '^[a-f0-9]{24}$'
+    Booking:
+      type: object
+      required: [id, memberId, classId, status, createdAt]
+      properties:
+        id:
+          type: string
+          pattern: '^[a-f0-9]{24}$'
+        memberId:
+          type: string
+          pattern: '^[a-f0-9]{24}$'
+        classId:
+          type: string
+          pattern: '^[a-f0-9]{24}$'
+        className:
+          type: ['string', 'null']
+          description: Kopi af holdets navn på bookingtidspunktet, så "Mine bookinger" kan vises uden et ekstra kald
+        classStart:
+          type: ['string', 'null']
+          format: date-time
+          description: Kopi af holdets starttidspunkt (bruges også til BR06)
+        status:
+          $ref: '#/components/schemas/BookingStatus'
+        cancellationReason:
+          $ref: '#/components/schemas/CancellationReason'
+        createdAt:
+          type: string
+          format: date-time
+        cancelledAt:
+          type: ['string', 'null']
+          format: date-time
+    Availability:
+      type: object
+      required: [classId, capacity, bookedCount, availableSpots]
+      properties:
+        classId:
+          type: string
+          pattern: '^[a-f0-9]{24}$'
+        capacity:
+          type: integer
+          minimum: 1
+        bookedCount:
+          type: integer
+          minimum: 0
+        availableSpots:
+          type: integer
+          minimum: 0
+          description: capacity − bookedCount (aldrig negativ, jf. BR10)
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [Healthy, Degraded, Unhealthy]
+    ProblemDetails:
+      type: object
+      description: Fejlformat efter RFC 9457, udvidet med `code`.
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string

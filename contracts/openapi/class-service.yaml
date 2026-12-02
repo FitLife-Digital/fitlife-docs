@@ -1,0 +1,332 @@
+openapi: 3.1.0
+info:
+  title: FitLife Digital – ClassService
+  version: 0.1.0
+  description: |
+    Bounded context: **Class Management** (støttende subdomæne).
+
+    ClassService ejer hold, holdplan (TimeSlot) og **maksimal kapacitet**.
+    Servicen kender **ikke** til bookinger. Antallet af ledige pladser ejes af BookingService
+    (`GET /api/bookings/classes/{classId}/availability`). Det er den foreslåede løsning på
+    det åbne designspørgsmål om, hvem der ejer kapaciteten.
+
+    BookingService kalder `GET /api/classes/{classId}` for at håndhæve **BR03**
+    (holdet skal findes) og **BR07** (holdet må ikke være startet) og for at læse `capacity`.
+
+    Forretningsregler: **BR03**, **BR07**, **BR08**.
+servers:
+  - url: http://localhost:8080/classes
+    description: Lokalt via Nginx-gateway (docker compose)
+  - url: http://localhost:5003
+    description: Direkte på servicen under udvikling
+security:
+  - bearerAuth: []
+tags:
+  - name: Classes
+  - name: Health
+paths:
+  /api/classes:
+    get:
+      tags: [Classes]
+      operationId: listClasses
+      summary: Hent holdplanen (alle roller)
+      parameters:
+        - name: center
+          in: query
+          required: false
+          description: Filtrér på center, fx "Aarhus C"
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: Kun hold, der starter på eller efter dette tidspunkt. Standard er nu.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Liste af hold sorteret efter starttidspunkt
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FitnessClass'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Classes]
+      operationId: createClass
+      summary: Opret et hold (Admin) – BR08
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateClassRequest'
+            example:
+              name: Spinning
+              description: 45 minutters intervaltræning på cykel
+              center: Aarhus C
+              room: Sal 1
+              trainerName: Mette
+              timeSlot:
+                start: '2026-12-10T17:00:00+01:00'
+                end: '2026-12-10T17:45:00+01:00'
+              capacity: 20
+      responses:
+        '201':
+          description: Holdet er oprettet
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FitnessClass'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/classes/{classId}:
+    parameters:
+      - $ref: '#/components/parameters/ClassId'
+    get:
+      tags: [Classes]
+      operationId: getClass
+      summary: Hent ét hold (alle roller, og service-til-service fra BookingService)
+      responses:
+        '200':
+          description: Holdet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FitnessClass'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Classes]
+      operationId: updateClass
+      summary: Opdater et hold (Admin) – BR08
+      description: |
+        Kapaciteten må ikke sættes lavere end antallet af aktive bookinger (BR10).
+        Det tjek er en åben designbeslutning. Forslag til v0.1: ClassService spørger
+        BookingService om availability, før den gemmer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateClassRequest'
+      responses:
+        '200':
+          description: Det opdaterede hold
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FitnessClass'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Kapaciteten er lavere end antallet af aktive bookinger
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+              example:
+                type: https://fitlife.dk/errors/capacity-below-bookings
+                title: Kapaciteten er lavere end antallet af aktive bookinger
+                status: 409
+                code: CAPACITY_BELOW_BOOKINGS
+    delete:
+      tags: [Classes]
+      operationId: deleteClass
+      summary: Slet et hold (Admin) – BR08
+      responses:
+        '204':
+          description: Holdet er slettet
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /health:
+    get:
+      tags: [Health]
+      operationId: health
+      summary: Health check til Nginx og overvågning
+      security: []
+      responses:
+        '200':
+          description: Servicen kører
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: MongoDB er nede
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    ClassId:
+      name: classId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[a-f0-9]{24}$'
+  responses:
+    ValidationError:
+      description: Ugyldig request (fx slut før start eller capacity < 1)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Unauthorized:
+      description: Manglende eller ugyldigt token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Forbidden:
+      description: Rollen har ikke adgang
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    NotFound:
+      description: Holdet findes ikke
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://fitlife.dk/errors/class-not-found
+            title: Holdet findes ikke
+            status: 404
+            code: CLASS_NOT_FOUND
+  schemas:
+    TimeSlot:
+      type: object
+      description: Value object. `end` skal ligge efter `start`.
+      required: [start, end]
+      properties:
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+    FitnessClass:
+      type: object
+      required: [id, name, center, timeSlot, capacity, hasStarted, createdAt]
+      properties:
+        id:
+          type: string
+          pattern: '^[a-f0-9]{24}$'
+        name:
+          type: string
+          example: Spinning
+        description:
+          type: ['string', 'null']
+        center:
+          type: string
+          example: Aarhus C
+        room:
+          type: ['string', 'null']
+          example: Sal 1
+        trainerName:
+          type: ['string', 'null']
+          description: Træner som tekst i v0.1 (et Trainer-aggregat er udenfor PoC)
+        timeSlot:
+          $ref: '#/components/schemas/TimeSlot'
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 200
+          description: Maksimalt antal deltagere
+        hasStarted:
+          type: boolean
+          description: Afledt felt (timeSlot.start <= nu). Gemmes ikke. Bruges til BR07.
+        createdAt:
+          type: string
+          format: date-time
+    CreateClassRequest:
+      type: object
+      required: [name, center, timeSlot, capacity]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        description:
+          type: ['string', 'null']
+          maxLength: 1000
+        center:
+          type: string
+          minLength: 1
+        room:
+          type: ['string', 'null']
+        trainerName:
+          type: ['string', 'null']
+        timeSlot:
+          $ref: '#/components/schemas/TimeSlot'
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 200
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [Healthy, Degraded, Unhealthy]
+    ProblemDetails:
+      type: object
+      description: Fejlformat efter RFC 9457, udvidet med `code`.
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
