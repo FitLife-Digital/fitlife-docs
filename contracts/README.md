@@ -2,7 +2,7 @@
 
 Kontrakterne er skrevet **contract-first**: de er afledt direkte af DDD-analysen (bounded contexts, ubiquitous language og BR01–BR11), *før* servicesene implementeres. På den måde kan alle i gruppen udvikle parallelt og bygge Postman-mocks ud fra de samme filer.
 
-> Status: **udkast til gruppen**. Antagelserne nederst skal bekræftes (issue #12).
+> Status: **v0.1.0**. Designbeslutningerne nederst er besluttet af gruppen (issue #12) og dokumenteret som ADR'er i `docs/adr/`.
 
 ## Indhold
 
@@ -61,13 +61,13 @@ Kontrakterne følger **semantisk versionering** (M8.02):
 
 Under `1.0.0` må kontrakterne ændre sig frit. Vi sætter `1.0.0` ved kodefrys (uge 51).
 
-## Antagelser, som gruppen skal bekræfte (issue #12)
+## Designbeslutninger (besluttet i issue #12)
 
 1. **Aktivt medlemskab er påkrævet for at booke** (BR02). Status `Paused` og `Cancelled` afvises.
 2. **Afmelding er tilladt indtil holdet starter** (BR06). Ingen frist før start.
-3. **Når et medlem slettes**, får dets aktive bookinger status `Cancelled` med `cancellationReason = MemberDeleted`. De slettes ikke, så historikken bevares.
-4. **Kapacitet:** ClassService ejer `capacity`. BookingService ejer `bookedCount` og ledige pladser.
-5. **Samtidige bookinger** håndteres i BookingService med én atomisk MongoDB-operation (`findOneAndUpdate` med `bookedCount < capacity`) og et unikt index på `{memberId, classId}` for aktive bookinger.
+3. **Når et medlem slettes**, får dets aktive bookinger på hold, der ikke er startet, status `Cancelled` med `cancellationReason = MemberDeleted`. Bookinger slettes ikke, så historikken bevares. Se [ADR 003](../docs/adr/003-sletning-af-medlem.md).
+4. **Kapacitet:** ClassService ejer `capacity`. BookingService ejer `bookedCount` og ledige pladser. Se [ADR 001](../docs/adr/001-ejerskab-af-kapacitet.md).
+5. **Samtidige bookinger** håndteres i BookingService med én atomisk MongoDB-operation (kun hvis `bookedCount < capacity`) og et unikt index på `{memberId, classId}` for aktive bookinger. Se [ADR 002](../docs/adr/002-samtidige-bookinger.md).
 6. **Trænerfunktionalitet** er begrænset til at se deltagerlister. `trainerName` er bare tekst på holdet.
 7. **Kobling mellem login og medlem:** Admin opretter først medlemmet i MemberService og derefter login i AuthService med `memberId`. Tokenet bærer `memberId` som claim.
 
