@@ -38,46 +38,72 @@ Fælles dokumentationsrepo for **FitLife Digital** (PoC med microservice-arkitek
 ## Arkitektur og kommunikation
 
 ```mermaid
-flowchart LR
-    UI[FitLifeFrontend<br/>Blazor WASM / Nginx]
-    GW[Nginx Reverse Proxy]
+flowchart TD
+    %% Styling: fuldt optrukket = verificeret i kode, stiplet = kun kontrakt/antaget
+    classDef verified fill:#eef6ff,stroke:#2563eb,stroke-width:1.5px,color:#0f172a
+    classDef unverified fill:#f8fafc,stroke:#64748b,stroke-width:1.5px,stroke-dasharray: 5 5,color:#334155
+    classDef db fill:#f0fdf4,stroke:#16a34a,stroke-width:1.5px,color:#0f172a
+    classDef dbUnverified fill:#f8fafc,stroke:#16a34a,stroke-width:1.5px,stroke-dasharray: 5 5,color:#334155
+    classDef broker fill:#fff7ed,stroke:#ea580c,stroke-width:1.5px,color:#0f172a
+    classDef infra fill:#fefce8,stroke:#ca8a04,stroke-width:1.5px,color:#0f172a
 
-    AUTH[AuthService]
-    MEM[MemberService]
-    CLS[ClassService]
-    BOOK[BookingService]
+    subgraph CLIENT["Klient & Adgang"]
+        UI["FitLifeFrontend<br/>Blazor WASM / Nginx (:80)"]:::verified
+        GW["Nginx Reverse Proxy<br/>(antaget – config ikke i eksport)"]:::unverified
+    end
 
-    RMQ[(RabbitMQ<br/>fitlife.members)]
-    VAULT[(HashiCorp Vault<br/>secret/jwt, secret/mongodb)]
-    LOKI[(Loki<br/>http://loki:3100)]
+    subgraph SERVICES["Microservices (.NET 10 Web API)"]
+        AUTH["AuthService<br/>Identity · port 5279 / :8080"]:::verified
+        BOOK["BookingService<br/>Booking · port 5179 / :8080"]:::verified
+        CLS["ClassService<br/>Class Mgmt · port 5062 / :8080"]:::verified
+        MEM["MemberService<br/>Membership · kun kontrakt/ADR"]:::unverified
+    end
 
-    ADB[(AuthDb)]
-    MDB[(MemberDb)]
-    CDB[(ClassDb)]
-    BDB[(BookingDb)]
+    subgraph MSG["Event Bus (asynkron)"]
+        RMQ[["RabbitMQ<br/>exchange: fitlife.members (topic)<br/>queue: booking.member-deleted"]]:::broker
+    end
 
-    UI --> GW
+    subgraph DATA["Databaser (MongoDB)"]
+        ADB[("AuthDb<br/>users")]:::db
+        BDB[("BookingDb<br/>bookings, classSeats")]:::db
+        CDB[("MongoDB (ClassService)<br/>classes · DB via env var")]:::db
+        MDB[("MemberDb<br/>(kontrakt)")]:::dbUnverified
+    end
+
+    subgraph PLATFORM["Secrets & Logging"]
+        VAULT[("HashiCorp Vault<br/>secret/jwt · secret/mongodb")]:::infra
+        LOKI[("Loki<br/>http://loki:3100")]:::infra
+    end
+
+    %% Klient -> Gateway -> Services
+    UI -->|"HTTP / Bearer JWT"| GW
     GW --> AUTH
-    GW --> MEM
-    GW --> CLS
     GW --> BOOK
+    GW --> CLS
+    GW --> MEM
 
-    AUTH -- "GET /api/members/{id}<br/>(Bearer forward)" --> MEM
-    BOOK -- "GET /api/members/{id}/membership<br/>(BR02, Bearer forward)" --> MEM
-    BOOK -- "GET /api/classes/{id}<br/>(BR03, BR07, Bearer forward)" --> CLS
+    %% Synkrone service-kald (Bearer forward)
+    AUTH -->|"GET /api/members/{id}"| MEM
+    BOOK -->|"GET /api/classes/{id} (BR03, BR07)"| CLS
+    BOOK -->|"GET /api/members/{id}/membership (BR02)"| MEM
 
-    MEM -. "publish: member.deleted" .-> RMQ
-    RMQ -. "queue: booking.member-deleted<br/>(BR11)" .-> BOOK
+    %% Asynkront event-flow (BR09, BR11, ADR 003)
+    MEM -.->|"publish: member.deleted"| RMQ
+    RMQ -.->|"deliver (manuel ack, prefetch 1)"| BOOK
 
-    AUTH --> ADB
+    %% Databaseforbindelser
+    AUTH -->|"via env var"| ADB
+    BOOK -->|"via Vault (fallback: env)"| BDB
+    CLS -->|"via env var"| CDB
     MEM --> MDB
-    CLS --> CDB
-    BOOK --> BDB
 
-    VAULT -. "JWT issuer/secret & DB creds" .-> AUTH
-    VAULT -.-> CLS
-    VAULT -.-> BOOK
+    %% Vault
+    AUTH -->|"hent secret/jwt"| VAULT
+    CLS -->|"hent secret/jwt"| VAULT
+    BOOK -->|"hent secret/jwt + secret/mongodb"| VAULT
 
-    AUTH -. "NLog" .-> LOKI
-    CLS -. "NLog" .-> LOKI
-    BOOK -. "NLog" .-> LOKI
+    %% Logging (NLog)
+    AUTH -->|"NLog"| LOKI
+    CLS -->|"NLog"| LOKI
+    BOOK -->|"NLog"| LOKI
+
